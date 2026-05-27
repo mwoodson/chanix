@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tv generator-info-name="iptv-viewer test fixture">
+  <channel id="bbc1.uk">
+    <display-name>BBC One</display-name>
+    <icon src="https://example.com/bbc1.png"/>
+  </channel>
+  <channel id="ESPN.US">
+    <display-name>ESPN</display-name>
+  </channel>
+  <channel id="cnn">
+    <display-name>CNN International</display-name>
+  </channel>
+  <programme channel="bbc1.uk" start="20260101120000 +0000" stop="20260101130000 +0000">
+    <title>BBC News at One</title>
+    <desc>The latest national and international news.</desc>
+  </programme>
+  <programme channel="bbc1.uk" start="20260101130000 +0000" stop="20260101140000 +0000">
+    <title>Bargain Hunt</title>
+  </programme>
+  <programme channel="ESPN.US" start="20260101170000 -0500" stop="20260101200000 -0500">
+    <title>SportsCenter</title>
+    <desc>Daily sports highlights.</desc>
+  </programme>
+  <programme channel="cnn" start="20260101120000" stop="20260101130000">
+    <title>Live News</title>
+  </programme>
+  <programme channel="malformed" start="bogus" stop="alsobogus">
+    <title>Should be skipped</title>
+  </programme>
+</tv>

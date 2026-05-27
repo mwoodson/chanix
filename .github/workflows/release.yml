@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    name: Build AppImage
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            file \
+            libegl1 \
+            libgl1 \
+            libglib2.0-0 \
+            libxkbcommon-x11-0 \
+            libxcb-cursor0 \
+            patchelf \
+            wget
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . pyinstaller
+
+      - name: Build PyInstaller app directory
+        run: |
+          pyinstaller --noconfirm packaging/chanix.spec
+
+      - name: Assemble AppDir
+        run: |
+          mkdir -p AppDir/usr/bin
+          mkdir -p AppDir/usr/share/applications
+          mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps
+          cp -a dist/Chanix/. AppDir/usr/bin/
+          cp packaging/AppRun AppDir/AppRun
+          cp packaging/chanix.desktop AppDir/chanix.desktop
+          cp packaging/chanix.desktop AppDir/usr/share/applications/chanix.desktop
+          cp packaging/chanix.svg AppDir/chanix.svg
+          cp packaging/chanix.svg AppDir/usr/share/icons/hicolor/scalable/apps/chanix.svg
+          chmod +x AppDir/AppRun AppDir/usr/bin/Chanix
+
+      - name: Build AppImage
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="dev-${GITHUB_RUN_NUMBER}"
+          fi
+          wget -O appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            AppDir "Chanix-${VERSION}-x86_64.AppImage"
+          sha256sum "Chanix-${VERSION}-x86_64.AppImage" > SHA256SUMS
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chanix-appimage
+          path: |
+            Chanix-*.AppImage
+            SHA256SUMS
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Chanix-*.AppImage
+            SHA256SUMS

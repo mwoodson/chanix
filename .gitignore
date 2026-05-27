@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.claude/
+
+# local dev
+.env
+*.sqlite
+*.sqlite-journal
+tests/fixtures/private/
+.local-config/
+.local-data/

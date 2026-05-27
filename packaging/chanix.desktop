@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chanix
+Comment=Linux-first IPTV viewer for Xtream Codes providers
+Exec=Chanix
+Icon=chanix
+Categories=AudioVideo;Video;TV;
+Terminal=false
+StartupWMClass=Chanix
