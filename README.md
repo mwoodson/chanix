@@ -47,6 +47,16 @@ python3 -m venv .venv
 
 ## Configure a provider
 
+The easiest way to add providers is from the app:
+
+1. Launch Chanix.
+2. Open `Settings` from the app menu.
+3. Go to `Providers`.
+4. Add your Xtream Codes host, username, and password.
+5. Save the provider, then refresh the playlist.
+
+The CLI is optional and mostly useful for scripting or quick setup:
+
 ```sh
 .venv/bin/python -m chanix.scripts.config set default \
   --host http://your-provider-host:port \
