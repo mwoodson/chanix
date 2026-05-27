@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 pyqt_datas, pyqt_binaries, pyqt_hiddenimports = collect_all("PyQt6")
 chanix_datas = collect_data_files("chanix", includes=["db/*.sql"])
 
 a = Analysis(
-    ["packaging/pyinstaller_entry.py"],
+    [str(Path(SPECPATH) / "pyinstaller_entry.py")],
     pathex=[],
     binaries=pyqt_binaries,
     datas=[*pyqt_datas, *chanix_datas],
