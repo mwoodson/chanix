@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 import sqlite3
 
-from PyQt6.QtCore import QObject, QModelIndex, QItemSelectionModel, QSortFilterProxyModel, QThreadPool, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PyQt6.QtCore import QEvent, QObject, QModelIndex, QItemSelectionModel, QSortFilterProxyModel, QThreadPool, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QColor, QIcon, QKeyEvent, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -19,8 +19,8 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QSplitter,
     QSizePolicy,
+    QStackedLayout,
     QToolButton,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -34,7 +34,7 @@ from ..mpv_ipc.client import MpvIpcClient, MpvIpcError
 from ..mpv_ipc.launcher import MpvLauncher
 from ..mpv_ipc.player import ChannelPlayer
 from ..sync import SyncResult
-from .models import CategoryListModel, ChannelListModel, EpgListModel, PlaylistListModel
+from .models import CategoryListModel, ChannelListModel, ChannelRoles, EpgListModel, PlaylistListModel
 from .delegates import CategoryItemDelegate, ChannelItemDelegate, EpgItemDelegate
 from .logo_cache import LogoCache
 from .metadata import (
@@ -52,6 +52,8 @@ from .settings_dialog import SettingsDialog
 class MpvUiSignals(QObject):
     playlist_pos_changed = pyqtSignal(int)
     info_osd_requested = pyqtSignal()
+    next_requested = pyqtSignal()
+    previous_requested = pyqtSignal()
 
 
 class MainWindow(QMainWindow):
@@ -86,6 +88,8 @@ class MainWindow(QMainWindow):
         self._mpv_signals = MpvUiSignals()
         self._mpv_signals.playlist_pos_changed.connect(self._on_mpv_playlist_pos_changed)
         self._mpv_signals.info_osd_requested.connect(self._show_current_player_osd)
+        self._mpv_signals.next_requested.connect(self._play_next_from_mpv)
+        self._mpv_signals.previous_requested.connect(self._play_previous_from_mpv)
 
         self._build_ui()
         self._build_menu()
@@ -109,6 +113,8 @@ class MainWindow(QMainWindow):
         settings_action.triggered.connect(self._open_settings_dialog)
 
     def _install_shortcuts(self) -> None:
+        self._shortcut_find = QShortcut(QKeySequence.StandardKey.Find, self)
+        self._shortcut_find.activated.connect(self._focus_contextual_search)
         self._shortcut_alt_up = QShortcut(QKeySequence("Alt+Up"), self)
         self._shortcut_alt_up.activated.connect(lambda: self._move_focused_list(-1))
         self._shortcut_alt_down = QShortcut(QKeySequence("Alt+Down"), self)
@@ -123,6 +129,16 @@ class MainWindow(QMainWindow):
         )
         self._shortcut_hide = QShortcut(QKeySequence("Ctrl+H"), self)
         self._shortcut_hide.activated.connect(self._toggle_hidden_for_focused_list)
+
+    def _focus_contextual_search(self) -> None:
+        if (
+            self._focus_within(self.cat_view)
+            or self._focus_within(self.group_search_header)
+            or self._focus_within(self.playlist_view)
+        ):
+            self.group_search_header.activate()
+        else:
+            self.channel_search_header.activate()
 
     def _move_focused_list(self, direction: int) -> None:
         if self._focus_within(self.playlist_view):
@@ -153,28 +169,6 @@ class MainWindow(QMainWindow):
         self.splitter.setHandleWidth(6)
         self.splitter.setChildrenCollapsible(False)
 
-        self.channel_search = QLineEdit()
-        self.channel_search.setPlaceholderText("Search channels…")
-        self.channel_search.setClearButtonEnabled(True)
-        self.channel_search.setMinimumWidth(240)
-
-        self.toolbar = QToolBar("Primary")
-        self.toolbar.setMovable(False)
-        self.toolbar.setFloatable(False)
-        self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.toolbar.addWidget(self.channel_search)
-        refresh_action = self.toolbar.addAction("Refresh")
-        refresh_action.triggered.connect(self._start_refresh)
-        settings_action = self.toolbar.addAction("Settings")
-        settings_action.triggered.connect(self._open_settings_dialog)
-        toolbar_spacer = QWidget()
-        toolbar_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.toolbar.addWidget(toolbar_spacer)
-        self.toolbar_status = QLabel("No playlist selected")
-        self.toolbar_status.setObjectName("ToolbarStatus")
-        self.toolbar.addWidget(self.toolbar_status)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
-
         self.playlist_view = QListView()
         self.playlist_model = PlaylistListModel()
         self.playlist_view.setModel(self.playlist_model)
@@ -187,6 +181,11 @@ class MainWindow(QMainWindow):
         self.playlist_view.setMaximumHeight(120)
         self.playlist_view.setMinimumHeight(74)
         self.playlist_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.playlist_refresh_button = QToolButton()
+        self.playlist_refresh_button.setText("↻")
+        self.playlist_refresh_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.playlist_refresh_button.setToolTip("Refresh the selected playlist")
+        self.playlist_refresh_button.clicked.connect(self._start_refresh)
         playlist_sel = self.playlist_view.selectionModel()
         if playlist_sel is not None:
             playlist_sel.currentChanged.connect(self._on_playlist_changed)
@@ -199,11 +198,22 @@ class MainWindow(QMainWindow):
         self.playlist_down_button.setToolTip("Move selected playlist down")
         _enable_auto_repeat(self.playlist_down_button)
         self.playlist_down_button.clicked.connect(lambda: self._move_current_playlist(1))
-        playlist_actions = _quiet_button_row(self.playlist_up_button, self.playlist_down_button)
+        playlist_actions = _quiet_button_row(
+            self.playlist_refresh_button,
+            self.playlist_up_button,
+            self.playlist_down_button,
+        )
 
         self.cat_view = QListView()
         self.cat_model = CategoryListModel()
-        self.cat_view.setModel(self.cat_model)
+        self.cat_proxy = QSortFilterProxyModel()
+        self.cat_proxy.setSourceModel(self.cat_model)
+        self.cat_proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.cat_proxy.setFilterRole(Qt.ItemDataRole.DisplayRole)
+        self.group_search_header = _PaneSearchHeader("Groups", "Search groups…", "Ctrl+F")
+        self.group_search = self.group_search_header.line_edit
+        self.group_search_header.line_edit.textChanged.connect(self.cat_proxy.setFilterFixedString)
+        self.cat_view.setModel(self.cat_proxy)
         self.cat_view.setItemDelegate(CategoryItemDelegate(self.cat_view))
         self.cat_view.setObjectName("NavList")
         self.cat_view.setFrameShape(QFrame.Shape.NoFrame)
@@ -260,8 +270,7 @@ class MainWindow(QMainWindow):
         groups_header_layout = QHBoxLayout(groups_header)
         groups_header_layout.setContentsMargins(0, 0, 0, 0)
         groups_header_layout.setSpacing(8)
-        groups_header_layout.addWidget(_section_label("Groups"))
-        groups_header_layout.addStretch(1)
+        groups_header_layout.addWidget(self.group_search_header, 1)
         groups_header_layout.addWidget(group_actions)
         left_layout.addWidget(groups_header)
         left_layout.addWidget(self.cat_view, 1)
@@ -271,8 +280,14 @@ class MainWindow(QMainWindow):
         self.ch_proxy = QSortFilterProxyModel()
         self.ch_proxy.setSourceModel(self.ch_model)
         self.ch_proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.ch_proxy.setFilterRole(Qt.ItemDataRole.DisplayRole)
-        self.channel_search.textChanged.connect(self.ch_proxy.setFilterFixedString)
+        self.ch_proxy.setFilterRole(ChannelRoles.CHANNEL_NAME)
+        self.channel_search_header = _PaneSearchHeader("Channels", "Search channels…", "Ctrl+F")
+        self.channel_search = self.channel_search_header.line_edit
+        self.channel_search_header.line_edit.setMinimumWidth(220)
+        self.channel_search_header.line_edit.textChanged.connect(self.ch_proxy.setFilterFixedString)
+        self.channel_context_status = QLabel("No playlist selected")
+        self.channel_context_status.setObjectName("ToolbarStatus")
+        self.channel_context_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.ch_view.setModel(self.ch_proxy)
         self.ch_view.setObjectName("ChannelList")
         self.ch_view.setItemDelegate(ChannelItemDelegate(self._logo_cache, self.ch_view))
@@ -316,6 +331,13 @@ class MainWindow(QMainWindow):
             self.channel_hide_button,
             self.show_hidden_channels_check,
         )
+        channel_header = QWidget()
+        channel_header_layout = QHBoxLayout(channel_header)
+        channel_header_layout.setContentsMargins(0, 0, 0, 0)
+        channel_header_layout.setSpacing(8)
+        channel_header_layout.addWidget(self.channel_search_header, 1)
+        channel_header_layout.addWidget(self.channel_context_status)
+        channel_header_layout.addWidget(channel_actions)
 
         self.now_title = QLabel("Select a channel")
         self.now_title.setObjectName("NowTitle")
@@ -357,7 +379,7 @@ class MainWindow(QMainWindow):
         self.epg_view.setSpacing(2)
 
         self.splitter.addWidget(self.left_rail)
-        self.splitter.addWidget(_pane("Channels", self.ch_view, header_widget=channel_actions))
+        self.splitter.addWidget(_pane("Channels", self.ch_view, header_widget=channel_header))
         self.splitter.addWidget(_pane("EPG", self.now_card, self.epg_view))
         self.splitter.setSizes(_shell_splitter_sizes(self._app_config.ui.splitter_sizes))
         self.splitter.setStretchFactor(0, 0)
@@ -514,7 +536,7 @@ class MainWindow(QMainWindow):
     def _on_category_changed(self, current: QModelIndex, _previous: QModelIndex) -> None:
         if self._conn is None:
             return
-        cat = self.cat_model.category_at(current)
+        cat = self._category_at_view_index(current)
         if cat is None:
             self.ch_model.set_channels([])
             self.ch_model.set_program_texts({})
@@ -591,7 +613,7 @@ class MainWindow(QMainWindow):
     def _move_current_channel(self, direction: int) -> None:
         if self._conn is None:
             return
-        cat = self.cat_model.category_at(self.cat_view.currentIndex())
+        cat = self._current_category()
         channels = (
             store.list_visible_channels(
                 self._conn,
@@ -621,7 +643,7 @@ class MainWindow(QMainWindow):
     def _reload_current_category_channels(self) -> None:
         if self._conn is None:
             return
-        cat = self.cat_model.category_at(self.cat_view.currentIndex())
+        cat = self._current_category()
         channels = (
             []
             if cat is None
@@ -646,8 +668,12 @@ class MainWindow(QMainWindow):
         selection = self.cat_view.selectionModel()
         if selection is None:
             return []
-        rows = {index.row() for index in selection.selectedIndexes() if index.isValid()}
-        current = self.cat_view.currentIndex()
+        rows = {
+            self.cat_proxy.mapToSource(index).row()
+            for index in selection.selectedIndexes()
+            if index.isValid() and self.cat_proxy.mapToSource(index).isValid()
+        }
+        current = self.cat_proxy.mapToSource(self.cat_view.currentIndex())
         if current.isValid():
             rows.add(current.row())
         return sorted(row for row in rows if 0 <= row < self.cat_model.rowCount())
@@ -658,12 +684,12 @@ class MainWindow(QMainWindow):
             return
         selection.clearSelection()
         for row in rows:
-            index = self.cat_model.index(row, 0)
-            selection.select(index, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-        selection.setCurrentIndex(
-            self.cat_model.index(rows[0], 0),
-            QItemSelectionModel.SelectionFlag.NoUpdate,
-        )
+            index = self.cat_proxy.mapFromSource(self.cat_model.index(row, 0))
+            if index.isValid():
+                selection.select(index, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        first = self.cat_proxy.mapFromSource(self.cat_model.index(rows[0], 0))
+        if first.isValid():
+            selection.setCurrentIndex(first, QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def _select_category_ids(self, category_ids: list[str]) -> None:
         ids = set(category_ids)
@@ -674,6 +700,14 @@ class MainWindow(QMainWindow):
             and cat.id in ids
         ]
         self._select_category_rows(rows)
+
+    def _category_at_view_index(self, index: QModelIndex) -> Category | None:
+        if not index.isValid():
+            return None
+        return self.cat_model.category_at(self.cat_proxy.mapToSource(index))
+
+    def _current_category(self) -> Category | None:
+        return self._category_at_view_index(self.cat_view.currentIndex())
 
     def _selected_channels(self) -> list[LiveStream]:
         return [
@@ -1000,6 +1034,10 @@ class MainWindow(QMainWindow):
             args = msg.get("args")
             if isinstance(args, list) and args[:1] == ["iptv-show-osd"]:
                 self._mpv_signals.info_osd_requested.emit()
+            elif isinstance(args, list) and args[:1] == ["chanix-next"]:
+                self._mpv_signals.next_requested.emit()
+            elif isinstance(args, list) and args[:1] == ["chanix-prev"]:
+                self._mpv_signals.previous_requested.emit()
             return
 
         if event != "property-change":
@@ -1050,6 +1088,20 @@ class MainWindow(QMainWindow):
                 )
             self.ch_view.scrollTo(proxy_idx, QListView.ScrollHint.PositionAtCenter)
             return
+
+    def _play_next_from_mpv(self) -> None:
+        if self._player is None:
+            return
+        channel = self._player.next()
+        if channel is not None:
+            self._on_mpv_playlist_pos_changed(self._player.streams.index(channel))
+
+    def _play_previous_from_mpv(self) -> None:
+        if self._player is None:
+            return
+        channel = self._player.prev()
+        if channel is not None:
+            self._on_mpv_playlist_pos_changed(self._player.streams.index(channel))
 
     def _teardown_player(self) -> None:
         """Forget the current mpv sidecar so the next click respawns."""
@@ -1127,7 +1179,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _current_category_id(self) -> str | None:
-        cat = self.cat_model.category_at(self.cat_view.currentIndex())
+        cat = self._current_category()
         return cat.id if cat is not None else None
 
     def _channels_for_playback(self, category_id: str | None) -> list[LiveStream]:
@@ -1224,7 +1276,80 @@ class MainWindow(QMainWindow):
         save_app_config(self._app_config)
 
     def _set_toolbar_status(self, text: str) -> None:
-        self.toolbar_status.setText(text)
+        self.channel_context_status.setText(text)
+
+
+class _PaneSearchHeader(QWidget):
+    def __init__(self, title: str, placeholder: str, shortcut_hint: str) -> None:
+        super().__init__()
+        self._title = title
+        self._placeholder = placeholder
+        self._shortcut_hint = shortcut_hint
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self._stack = QStackedLayout(self)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._stack.setSpacing(0)
+
+        self._button = QToolButton()
+        self._button.setObjectName("PaneSearchButton")
+        self._button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._button.setAutoRaise(False)
+        self._button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._button.setText(title.upper())
+        self._button.setIcon(_search_icon())
+        self._button.setToolTip(f"Click to search {title.lower()} ({shortcut_hint})")
+        self._button.clicked.connect(self.activate)
+
+        self._edit = QLineEdit()
+        self._edit.setObjectName("PaneSearchEdit")
+        self._edit.setPlaceholderText(placeholder)
+        self._edit.setClearButtonEnabled(True)
+        self._edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._edit.installEventFilter(self)
+
+        self._stack.addWidget(self._button)
+        self._stack.addWidget(self._edit)
+        self._stack.setCurrentWidget(self._button)
+
+    @property
+    def line_edit(self) -> QLineEdit:
+        return self._edit
+
+    def activate(self) -> None:
+        self._stack.setCurrentWidget(self._edit)
+        self._edit.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._edit.selectAll()
+
+    def deactivate(self) -> None:
+        self._edit.clearFocus()
+        self._stack.setCurrentWidget(self._button)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self._edit and event.type() == QEvent.Type.KeyPress:
+            key_event = event
+            if isinstance(key_event, QKeyEvent) and key_event.key() == Qt.Key.Key_Escape:
+                if self._edit.text():
+                    self._edit.clear()
+                else:
+                    self.deactivate()
+                return True
+        return super().eventFilter(obj, event)
+
+
+def _search_icon() -> QIcon:
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#9aa4b2"), 1.4)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(3, 3, 8, 8)
+    painter.drawLine(9, 9, 13, 13)
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _today_bounds_utc() -> tuple[int, int]:
@@ -1275,6 +1400,16 @@ def _button_row(*buttons: QWidget) -> QWidget:
 
 def _quiet_button_row(*buttons: QWidget) -> QWidget:
     return _button_row(*buttons)
+
+
+def _header_controls(*widgets: QWidget) -> QWidget:
+    widget = QWidget()
+    layout = QHBoxLayout(widget)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    for child in widgets:
+        layout.addWidget(child)
+    return widget
 
 
 def _enable_auto_repeat(button: QPushButton) -> None:
@@ -1371,7 +1506,13 @@ def _shell_splitter_sizes(sizes: list[int]) -> list[int]:
 
 def _mpv_info_binding(key: str) -> str:
     clean = (key.strip() or "i")[0]
-    bindings = [f"{clean} script-message iptv-show-osd"]
+    bindings = [
+        "> script-message chanix-next",
+        "Shift+. script-message chanix-next",
+        "< script-message chanix-prev",
+        "Shift+, script-message chanix-prev",
+        f"{clean} script-message iptv-show-osd",
+    ]
     upper = clean.upper()
     lower = clean.lower()
     if upper != clean:

@@ -4,6 +4,7 @@ from typing import Any
 
 from chanix.api.models import LiveStream
 from chanix.mpv_ipc.player import ChannelPlayer
+from chanix.mpv_ipc.launcher import DEFAULT_ARGS
 
 
 class FakeIpc:
@@ -50,3 +51,7 @@ def test_play_id_preserves_current_mpv_volume() -> None:
     assert ("set_property", "playlist-pos", 1) in ipc.commands
     assert ipc.commands[-1] == ("set_property", "volume", 42.5)
     assert ipc.properties["volume"] == 42.5
+
+
+def test_mpv_playlist_looping_is_enabled() -> None:
+    assert "--loop-playlist=inf" in DEFAULT_ARGS

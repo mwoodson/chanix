@@ -93,7 +93,29 @@ QToolButton:hover {
 QToolButton:pressed {
     background: #1d2a3a;
 }
-QToolBar QLabel#ToolbarStatus {
+QToolButton#PaneSearchButton {
+    background: rgba(15, 17, 21, 0.6);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #d7e1ec;
+    padding: 5px 10px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-align: left;
+}
+QToolButton#PaneSearchButton:hover {
+    background: rgba(26, 34, 48, 0.9);
+    border-color: rgba(143, 165, 190, 0.2);
+}
+QToolButton#PaneSearchButton:focus {
+    background: rgba(26, 34, 48, 0.95);
+    border-color: rgba(110, 168, 254, 0.6);
+}
+QLineEdit#PaneSearchEdit {
+    min-height: 28px;
+}
+QLabel#ToolbarStatus {
     color: #9aa4b2;
     padding: 0 6px;
 }

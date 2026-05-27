@@ -18,6 +18,7 @@ DEFAULT_ARGS: tuple[str, ...] = (
     "--cache-pause=no",
     "--hwdec=auto-safe",
     "--keep-open=no",
+    "--loop-playlist=inf",
     "--no-auto-window-resize",
     "--terminal=no",
 )
