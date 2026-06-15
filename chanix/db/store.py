@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
 from ..api.models import Category, LiveStream
 from ..epg.models import Program
+
+
+SQL_PARAM_CHUNK_SIZE = 900
 
 
 @dataclass(frozen=True)
@@ -145,16 +148,7 @@ def _mark_missing_inactive(
     now_utc: int,
 ) -> None:
     if active_ids:
-        placeholders = ", ".join("?" for _ in active_ids)
-        conn.execute(
-            f"""
-            UPDATE {table}
-            SET is_active = 0,
-                inactive_since = CASE WHEN inactive_since IS NULL THEN ? ELSE inactive_since END
-            WHERE {id_column} NOT IN ({placeholders})
-            """,
-            [now_utc, *active_ids],
-        )
+        _mark_rows_not_in_ids_inactive(conn, table, id_column, active_ids, now_utc)
     else:
         conn.execute(
             f"""
@@ -164,6 +158,41 @@ def _mark_missing_inactive(
             """,
             (now_utc,),
         )
+
+
+def _mark_rows_not_in_ids_inactive(
+    conn: sqlite3.Connection,
+    table: str,
+    id_column: str,
+    active_ids: list[str] | list[int],
+    now_utc: int,
+) -> None:
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS temp_active_ids (id PRIMARY KEY)")
+    conn.execute("DELETE FROM temp_active_ids")
+    try:
+        conn.executemany(
+            "INSERT OR IGNORE INTO temp_active_ids (id) VALUES (?)",
+            ((active_id,) for active_id in active_ids),
+        )
+        conn.execute(
+            f"""
+            UPDATE {table}
+            SET is_active = 0,
+                inactive_since = CASE WHEN inactive_since IS NULL THEN ? ELSE inactive_since END
+            WHERE NOT EXISTS (
+                SELECT 1 FROM temp_active_ids active
+                WHERE active.id = {table}.{id_column}
+            )
+            """,
+            (now_utc,),
+        )
+    finally:
+        conn.execute("DELETE FROM temp_active_ids")
+
+
+def _chunks[T](items: Sequence[T], size: int = SQL_PARAM_CHUNK_SIZE) -> Iterable[Sequence[T]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
 
 
 def replace_programs(
@@ -427,16 +456,17 @@ def matched_epg_ids_for_streams(
     ids = list(stream_ids)
     if not ids:
         return {}
-    placeholders = ", ".join("?" for _ in ids)
-    rows = conn.execute(
-        f"SELECT stream_id, matched_epg_id FROM channels WHERE stream_id IN ({placeholders})",
-        ids,
-    ).fetchall()
     out: dict[int, str] = {}
-    for row in rows:
-        matched = row["matched_epg_id"]
-        if matched is not None:
-            out[int(row["stream_id"])] = str(matched)
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT stream_id, matched_epg_id FROM channels WHERE stream_id IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            matched = row["matched_epg_id"]
+            if matched is not None:
+                out[int(row["stream_id"])] = str(matched)
     return out
 
 
@@ -473,29 +503,30 @@ def current_programs_for_epg_ids(
     ids = list(epg_channel_ids)
     if not ids:
         return {}
-    placeholders = ", ".join("?" for _ in ids)
-    rows = conn.execute(
-        f"""
-        SELECT epg_channel_id, start_utc, stop_utc, title, description
-        FROM programs
-        WHERE epg_channel_id IN ({placeholders})
-          AND start_utc <= ? AND stop_utc > ?
-        ORDER BY start_utc DESC
-        """,
-        [*ids, now_utc, now_utc],
-    ).fetchall()
     out: dict[str, Program] = {}
-    for row in rows:
-        epg_id = str(row["epg_channel_id"])
-        if epg_id in out:
-            continue
-        out[epg_id] = Program(
-            epg_channel_id=epg_id,
-            start_utc=row["start_utc"],
-            stop_utc=row["stop_utc"],
-            title=row["title"],
-            description=row["description"],
-        )
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT epg_channel_id, start_utc, stop_utc, title, description
+            FROM programs
+            WHERE epg_channel_id IN ({placeholders})
+              AND start_utc <= ? AND stop_utc > ?
+            ORDER BY start_utc DESC
+            """,
+            [*chunk, now_utc, now_utc],
+        ).fetchall()
+        for row in rows:
+            epg_id = str(row["epg_channel_id"])
+            if epg_id in out:
+                continue
+            out[epg_id] = Program(
+                epg_channel_id=epg_id,
+                start_utc=row["start_utc"],
+                stop_utc=row["stop_utc"],
+                title=row["title"],
+                description=row["description"],
+            )
     return out
 
 
@@ -640,9 +671,12 @@ def _delete_by_ids(
 ) -> int:
     if not ids:
         return 0
-    placeholders = ", ".join("?" for _ in ids)
-    cursor = conn.execute(
-        f"DELETE FROM {table} WHERE {id_column} IN ({placeholders})",
-        ids,
-    )
-    return int(cursor.rowcount if cursor.rowcount is not None else 0)
+    deleted = 0
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        cursor = conn.execute(
+            f"DELETE FROM {table} WHERE {id_column} IN ({placeholders})",
+            chunk,
+        )
+        deleted += int(cursor.rowcount if cursor.rowcount is not None else 0)
+    return deleted
