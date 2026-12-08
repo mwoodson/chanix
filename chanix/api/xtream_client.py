@@ -89,6 +89,9 @@ class XtreamClient:
             base_url=creds.normalized_base_url(),
             timeout=timeout,
             follow_redirects=True,
+            # Some providers reset connections from script-like agents
+            # (python-httpx, curl), so identify as a media player.
+            headers={"User-Agent": "VLC/3.0.20 LibVLC/3.0.20"},
         )
         self._owns_client = client is None
 
